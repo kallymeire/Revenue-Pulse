@@ -15,7 +15,7 @@ def gerar_contas(n: int = 18, semente: int = 11) -> list[dict]:
     for i in range(n):
         pi = min(3, int(r.random() * r.random() * 4 + r.random() * 0.9))
         modo = r.random()
-        deriva = 0.07 + r.random() * 0.08 if modo < 0.35 else (-0.09 - r.random() * 0.07 if modo < 0.65 else (r.random() - 0.5) * 0.03)
+        deriva = 0.03 + r.random() * 0.04 if modo < 0.35 else (-0.04 - r.random() * 0.04 if modo < 0.65 else (r.random() - 0.5) * 0.012)
         base = 40 + r.random() * 35
         v, serie = base, []
         for _ in range(12):

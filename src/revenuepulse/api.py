@@ -95,7 +95,7 @@ def recomendacoes(pol: Politica = Depends(politica)):
 
 @app.get("/", include_in_schema=False)
 def painel():
-    f = Path(__file__).resolve().parents[2] / "docs" / "demo.html"
+    f = Path(__file__).resolve().parents[2] / "docs" / "index.html"
     if not f.exists():
-        raise HTTPException(404, "painel de demonstração não encontrado")
+        raise HTTPException(404, "painel de demonstração não encontrado (docs/index.html)")
     return FileResponse(f)
