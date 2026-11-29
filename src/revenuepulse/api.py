@@ -1,13 +1,14 @@
-﻿"""API FastAPI do RevenuePulse com persistência opcional em SQLite."""
+﻿"""API FastAPI do RevenuePulse com persistência opcional em SQLite e autenticação opcional por API Key."""
 from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 import threading
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -21,6 +22,12 @@ _LOCK = threading.Lock()
 CONTAS: dict[str, dict] = {}
 PLANOS = {p.nome.lower() for p in CATALOGO}
 DB_PATH = os.getenv("REVENUEPULSE_DB", str(Path(__file__).resolve().parents[2] / "revenuepulse.db"))
+
+
+def verificar_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
+    esperada = os.getenv("REVENUEPULSE_API_KEY")
+    if esperada and (not x_api_key or not secrets.compare_digest(x_api_key, esperada)):
+        raise HTTPException(401, "API key inválida ou ausente (envie cabeçalho X-API-Key)")
 
 
 def _conn() -> sqlite3.Connection:
@@ -128,7 +135,7 @@ def health():
     return {"status": "ok", "contas": len(CONTAS)}
 
 
-@app.post("/contas", status_code=201)
+@app.post("/contas", status_code=201, dependencies=[Depends(verificar_api_key)])
 def criar_conta(c: ContaIn):
     if c.plano.lower() not in PLANOS:
         raise HTTPException(422, f"plano desconhecido; use um de {sorted(p.nome for p in CATALOGO)}")
@@ -139,7 +146,7 @@ def criar_conta(c: ContaIn):
     return CONTAS[c.id]
 
 
-@app.post("/eventos", status_code=202)
+@app.post("/eventos", status_code=202, dependencies=[Depends(verificar_api_key)])
 def registrar_evento(e: EventoIn):
     with _LOCK:
         if e.conta_id not in CONTAS:
@@ -149,7 +156,7 @@ def registrar_evento(e: EventoIn):
         return {"conta_id": e.conta_id, "eventos": len(CONTAS[e.conta_id]["serie"])}
 
 
-@app.post("/demo/semear")
+@app.post("/demo/semear", dependencies=[Depends(verificar_api_key)])
 def semear(n: int = Query(18, ge=1, le=18)):
     with _LOCK:
         CONTAS.clear()
@@ -158,19 +165,19 @@ def semear(n: int = Query(18, ge=1, le=18)):
     return {"contas": len(CONTAS), "aviso": "dados simulados"}
 
 
-@app.get("/contas")
+@app.get("/contas", dependencies=[Depends(verificar_api_key)])
 def listar():
     return [{k: v for k, v in c.items() if k != "serie"} | {"eventos": len(c["serie"])} for c in CONTAS.values()]
 
 
-@app.get("/contas/{conta_id}/recomendacao")
+@app.get("/contas/{conta_id}/recomendacao", dependencies=[Depends(verificar_api_key)])
 def recomendacao(conta_id: str, pol: Politica = Depends(politica)):
     if conta_id not in CONTAS:
         raise HTTPException(404, "conta não encontrada")
     return _recomendar(CONTAS[conta_id], pol)
 
 
-@app.get("/recomendacoes")
+@app.get("/recomendacoes", dependencies=[Depends(verificar_api_key)])
 def recomendacoes(pol: Politica = Depends(politica)):
     out = [_recomendar(c, pol) for c in CONTAS.values() if len(c["serie"]) >= 4]
     return sorted(out, key=lambda r: abs(r["impacto"]["se_agir"] - r["impacto"]["se_nao_agir"]), reverse=True)

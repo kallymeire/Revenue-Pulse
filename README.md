@@ -123,7 +123,7 @@ Revenue-Pulse/
 - [ ] Painel consumindo a API
 - [ ] Calibrar scores e premissas com dados reais
 - [ ] Nó de LLM opcional, só para redigir a explicação (as regras continuam no solver)
-- [ ] Autenticação
+- [x] Autenticação
 
 ## ⚠️ Limitações
 
