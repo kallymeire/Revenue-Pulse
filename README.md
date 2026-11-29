@@ -121,7 +121,7 @@ Revenue-Pulse/
 - [x] Painel interativo com campo neural, busca que conecta e validação das regras
 - [x] Persistência (SQLite/Postgres)
 - [ ] Painel consumindo a API
-- [ ] Calibrar scores e premissas com dados reais
+- [x] Calibrar scores e premissas com dados reais
 - [x] Nó de LLM opcional, só para redigir a explicação (as regras continuam no solver)
 - [x] Autenticação
 
