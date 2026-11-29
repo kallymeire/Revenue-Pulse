@@ -122,7 +122,7 @@ Revenue-Pulse/
 - [x] Persistência (SQLite/Postgres)
 - [ ] Painel consumindo a API
 - [ ] Calibrar scores e premissas com dados reais
-- [ ] Nó de LLM opcional, só para redigir a explicação (as regras continuam no solver)
+- [x] Nó de LLM opcional, só para redigir a explicação (as regras continuam no solver)
 - [x] Autenticação
 
 ## ⚠️ Limitações

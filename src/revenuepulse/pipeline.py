@@ -1,12 +1,18 @@
-"""Orquestração da decisão: sinais -> decidir -> validar (Z3) -> impacto -> explicar.
+﻿"""Orquestração da decisão: sinais -> decidir -> validar (Z3) -> impacto -> explicar.
 
 Com LangGraph instalado, as etapas viram nós de um grafo com aresta condicional
 (sem proposta, pula a validação). Sem LangGraph, as mesmas funções rodam em sequência.
-Nenhum nó chama LLM: a explicação é montada por template.
+Por padrão, a explicação usa template; se REVENUEPULSE_LLM_PROVIDER estiver configurado
+(ex.: "ollama" ou "openai"), um passo opcional refina apenas o texto da explicação,
+enquanto todas as regras e decisões permanecem no Z3 e nas funções determinísticas.
 """
 from __future__ import annotations
 
+import json
 import math
+import os
+import urllib.error
+import urllib.request
 from dataclasses import asdict
 from functools import lru_cache
 from typing import Any, TypedDict
@@ -32,6 +38,7 @@ class Estado(TypedDict, total=False):
     status: str
     impacto: dict
     explicacao: str
+    fonte_explicacao: str
     trace: list
     motor: str
 
@@ -89,13 +96,66 @@ def n_impacto(e: dict) -> dict:
     return {"impacto": imp, "trace": _passo(e, "impacto", f"agir {imp['se_agir']:.0f} × não agir {imp['se_nao_agir']:.0f}")}
 
 
+def _redigir_com_llm(texto_base: str, contexto: dict[str, Any]) -> str | None:
+    provedor = os.getenv("REVENUEPULSE_LLM_PROVIDER", "").strip().lower()
+    if not provedor:
+        return None
+    prompt = (
+        "Reescreva em português claro e objetivo a explicação executiva a seguir, "
+        "sem alterar números, decisões ou regras:\n"
+        f"Base: {texto_base}\n"
+        f"Contexto: {json.dumps(contexto, ensure_ascii=False)}"
+    )
+    try:
+        if provedor == "ollama":
+            url = os.getenv("OLLAMA_URL", "http://localhost:11434/api/generate")
+            modelo = os.getenv("REVENUEPULSE_LLM_MODEL", "llama3.2")
+            payload = {"model": modelo, "prompt": prompt, "stream": False}
+            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            out = (data.get("response") or "").strip()
+            return out or None
+        if provedor == "openai":
+            api_key = os.getenv("OPENAI_API_KEY", "").strip()
+            if not api_key:
+                return None
+            url = os.getenv("OPENAI_CHAT_URL", "https://api.openai.com/v1/chat/completions")
+            modelo = os.getenv("REVENUEPULSE_LLM_MODEL", "gpt-4o-mini")
+            payload = {
+                "model": modelo,
+                "temperature": 0.2,
+                "messages": [
+                    {"role": "system", "content": "Você redige explicações concisas para RevOps sem alterar fatos ou números."},
+                    {"role": "user", "content": prompt},
+                ],
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            choices = data.get("choices") or []
+            if choices:
+                out = ((choices[0].get("message") or {}).get("content") or "").strip()
+                return out or None
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, ValueError):
+        return None
+    return None
+
+
 def n_explicar(e: dict) -> dict:
     sig, o, v = e["sinais"], e.get("oferta"), e.get("validacao")
     if e["acao"] == "monitorar":
         txt = "Sem sinal forte de expansão ou de churn. O motor só observa."
     elif e["status"] == "bloqueada":
-        txt = "Recomendação BARRADA pelas regras: " + ", ".join(v.replace("_", " ") for v in v["violadas"]) + "."
-        if v.get("desconto_maximo_seguro") is not None:
+        violadas = v.get("violadas", []) if isinstance(v, dict) else []
+        txt = "Recomendação BARRADA pelas regras: " + ", ".join(str(r).replace("_", " ") for r in violadas) + "."
+        if isinstance(v, dict) and v.get("desconto_maximo_seguro") is not None:
             txt += f" O maior desconto seguro é {v['desconto_maximo_seguro']:.1f}%."
     elif e["acao"] == "expandir":
         txt = (f"Uso {'subiu' if sig['tendencia'] >= 0 else 'caiu'} {abs(sig['tendencia']) * 100:.0f}% e está em {sig['uso']:.0f}% da cota: "
@@ -103,7 +163,22 @@ def n_explicar(e: dict) -> dict:
     else:
         txt = (f"Engajamento em queda ({sig['tendencia'] * 100:.0f}%): churn silencioso. "
                f"Oferta de retenção de {o['desconto_pct']}% mantém margem de {o['margem_pct']:.0f}%.")
-    return {"explicacao": txt, "trace": _passo(e, "decisao_final", e["status"])}
+
+    fonte = "template"
+    if e.get("usar_llm", True) and os.getenv("REVENUEPULSE_LLM_PROVIDER"):
+        resumo = {
+            "acao": e.get("acao"),
+            "status": e.get("status"),
+            "oferta": o,
+            "impacto": e.get("impacto"),
+        }
+        texto_llm = _redigir_com_llm(txt, resumo)
+        if texto_llm:
+            txt = texto_llm
+            fonte = f"llm:{os.getenv('REVENUEPULSE_LLM_PROVIDER').strip().lower()}"
+
+    return {"explicacao": txt, "fonte_explicacao": fonte,
+            "trace": _passo(e, "decisao_final", f"{e['status']} ({fonte})")}
 
 
 def _rota(e: dict) -> str:
@@ -127,8 +202,9 @@ def construir_grafo():
     return g.compile()
 
 
-def executar(conta: dict, serie: list, politica: Politica = Politica(), usar_langgraph: bool = True) -> dict[str, Any]:
-    estado: dict = {"conta": conta, "serie": list(serie), "politica": politica, "trace": []}
+def executar(conta: dict, serie: list, politica: Politica = Politica(), usar_langgraph: bool = True,
+             usar_llm: bool = True) -> dict[str, Any]:
+    estado: dict = {"conta": conta, "serie": list(serie), "politica": politica, "usar_llm": usar_llm, "trace": []}
     saida = None
     if usar_langgraph:
         try:
@@ -147,7 +223,8 @@ def executar(conta: dict, serie: list, politica: Politica = Politica(), usar_lan
         saida.update(n_impacto(saida))
         saida.update(n_explicar(saida))
         saida["motor"] = "sequencial"
-    chaves = ("sinais", "expansao", "risco", "acao", "status", "oferta", "validacao", "impacto", "explicacao", "trace", "motor")
+    chaves = ("sinais", "expansao", "risco", "acao", "status", "oferta", "validacao", "impacto",
+              "explicacao", "fonte_explicacao", "trace", "motor")
     r = {k: saida.get(k) for k in chaves}
     r["conta_id"] = conta.get("id")
     r["politica"] = asdict(politica)
