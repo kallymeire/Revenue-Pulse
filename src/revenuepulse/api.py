@@ -1,6 +1,9 @@
-"""API FastAPI do RevenuePulse. Armazenamento em memória (demonstração)."""
+﻿"""API FastAPI do RevenuePulse com persistência opcional em SQLite."""
 from __future__ import annotations
 
+import json
+import os
+import sqlite3
 import threading
 from pathlib import Path
 
@@ -17,6 +20,83 @@ app = FastAPI(title="RevenuePulse", version="0.1.0",
 _LOCK = threading.Lock()
 CONTAS: dict[str, dict] = {}
 PLANOS = {p.nome.lower() for p in CATALOGO}
+DB_PATH = os.getenv("REVENUEPULSE_DB", str(Path(__file__).resolve().parents[2] / "revenuepulse.db"))
+
+
+def _conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS contas (
+            id TEXT PRIMARY KEY,
+            nome TEXT NOT NULL,
+            plano TEXT NOT NULL,
+            mrr REAL NOT NULL,
+            integracoes INTEGER NOT NULL,
+            serie_json TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def _carregar_contas() -> None:
+    if DB_PATH == ":memory:":
+        return
+    try:
+        with _conn() as conn:
+            rows = conn.execute("SELECT id, nome, plano, mrr, integracoes, serie_json FROM contas").fetchall()
+        for r_id, nome, plano, mrr, integracoes, serie_json in rows:
+            CONTAS[r_id] = {
+                "id": r_id,
+                "nome": nome,
+                "plano": plano,
+                "mrr": float(mrr),
+                "integracoes": int(integracoes),
+                "serie": json.loads(serie_json),
+            }
+    except sqlite3.Error:
+        pass
+
+
+def _salvar_conta(conta: dict) -> None:
+    if DB_PATH == ":memory:":
+        return
+    with _conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO contas (id, nome, plano, mrr, integracoes, serie_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                nome = excluded.nome,
+                plano = excluded.plano,
+                mrr = excluded.mrr,
+                integracoes = excluded.integracoes,
+                serie_json = excluded.serie_json
+            """,
+            (conta["id"], conta["nome"], conta["plano"], conta["mrr"], conta["integracoes"], json.dumps(conta["serie"])),
+        )
+        conn.commit()
+
+
+def _substituir_todas(novas: dict[str, dict]) -> None:
+    if DB_PATH == ":memory:":
+        return
+    with _conn() as conn:
+        conn.execute("DELETE FROM contas")
+        for conta in novas.values():
+            conn.execute(
+                """
+                INSERT INTO contas (id, nome, plano, mrr, integracoes, serie_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (conta["id"], conta["nome"], conta["plano"], conta["mrr"], conta["integracoes"], json.dumps(conta["serie"])),
+            )
+        conn.commit()
+
+
+_carregar_contas()
 
 
 class ContaIn(BaseModel):
@@ -55,6 +135,7 @@ def criar_conta(c: ContaIn):
     with _LOCK:
         CONTAS[c.id] = {**c.model_dump(), "plano": next(p.nome for p in CATALOGO if p.nome.lower() == c.plano.lower()),
                         "serie": CONTAS.get(c.id, {}).get("serie", [])}
+        _salvar_conta(CONTAS[c.id])
     return CONTAS[c.id]
 
 
@@ -64,6 +145,7 @@ def registrar_evento(e: EventoIn):
         if e.conta_id not in CONTAS:
             raise HTTPException(404, "conta não encontrada")
         CONTAS[e.conta_id]["serie"] = (CONTAS[e.conta_id]["serie"] + [e.uso_pct])[-52:]
+        _salvar_conta(CONTAS[e.conta_id])
         return {"conta_id": e.conta_id, "eventos": len(CONTAS[e.conta_id]["serie"])}
 
 
@@ -72,6 +154,7 @@ def semear(n: int = Query(18, ge=1, le=18)):
     with _LOCK:
         CONTAS.clear()
         CONTAS.update({c["id"]: c for c in gerar_contas(n)})
+        _substituir_todas(CONTAS)
     return {"contas": len(CONTAS), "aviso": "dados simulados"}
 
 

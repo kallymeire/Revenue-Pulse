@@ -119,7 +119,7 @@ Revenue-Pulse/
 
 - [x] API, regras com Z3, grafo LangGraph, simulador, testes e CI
 - [x] Painel interativo com campo neural, busca que conecta e validação das regras
-- [ ] Persistência (SQLite/Postgres)
+- [x] Persistência (SQLite/Postgres)
 - [ ] Painel consumindo a API
 - [ ] Calibrar scores e premissas com dados reais
 - [ ] Nó de LLM opcional, só para redigir a explicação (as regras continuam no solver)
